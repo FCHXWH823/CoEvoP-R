@@ -60,9 +60,13 @@ python3 -m coevop.cli env-check
 
 ## 3. DREAMPlace integration
 
-For a fresh DREAMPlace 4.0 checkout, apply the complete source patch series before building.
+The source patch series is generated against DREAMPlace commit `644c547e75819ee05640c3f88114f66f9b0f88da`, the upstream `master` branch of 19 February 2026. Check out this commit with its submodules, then apply the complete series before building.
 
 ```bash
+git clone https://github.com/limbo018/DREAMPlace.git /path/to/DREAMPlace
+git -C /path/to/DREAMPlace checkout 644c547e75819ee05640c3f88114f66f9b0f88da
+git -C /path/to/DREAMPlace submodule update --init --recursive
+
 python3 -m coevop.cli dreamplace-apply-source-patches \
   --source-root /path/to/DREAMPlace
 
@@ -78,7 +82,9 @@ export DREAMPLACE_ROOT=/path/to/DREAMPlace/install
 cd "$COEVOP_ROOT"
 ```
 
-The source series contains the trajectory-aware objective runtime, OpenTimer interface updates, DREAMPlace 4.0 build compatibility, and mixed-size placement support. Check the installed runtime after building.
+The command checks the commit and the content of every file that the series changes before it modifies anything. It applies the patches in order, skips the ones that the checkout already contains, and reverses its own changes if a patch cannot be applied. A checkout at another commit is refused unless `--allow-other-base` is given.
+
+The source series contains the trajectory-aware objective runtime, the OpenTimer interface updates, and build compatibility with current CUDA and PyTorch versions. Check the installed runtime after building.
 
 ```bash
 python3 -m coevop.cli dreamplace-status

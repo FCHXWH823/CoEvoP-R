@@ -1,7 +1,9 @@
 diff --git a/dreamplace/ops/timing/src/net_weighting_scheme.h b/dreamplace/ops/timing/src/net_weighting_scheme.h
+index f81541a..cc699bd 100644
 --- a/dreamplace/ops/timing/src/net_weighting_scheme.h
 +++ b/dreamplace/ops/timing/src/net_weighting_scheme.h
-@@ -131,7 +131,10 @@ struct NetWeighting<T, NetWeightingScheme::ADAMS> {
+@@ -130,8 +130,11 @@ struct NetWeighting<T, NetWeightingScheme::ADAMS> {
+     beg = std::chrono::steady_clock::now();
      for (auto& path : paths) {
        for (auto& point : path) {
 -        auto name = point.pin.net()->name();
@@ -14,8 +16,8 @@ diff --git a/dreamplace/ops/timing/src/net_weighting_scheme.h b/dreamplace/ops/t
          net_critical_flag.at(net_id) = 1;
        }
      }
-@@ -161,11 +164,29 @@ struct NetWeighting<T, NetWeightingScheme::LILITH> {
-
+@@ -160,11 +163,29 @@ struct NetWeighting<T, NetWeightingScheme::LILITH> {
+     
      // Calculate run-time of net-weighting update.
      auto beg = std::chrono::steady_clock::now();
 -    float wns = timer.report_wns().value();
@@ -46,7 +48,8 @@ diff --git a/dreamplace/ops/timing/src/net_weighting_scheme.h b/dreamplace/ops/t
        float slack = report_net_slack(timer, net);
        if (wns < 0) {
          float nc = (slack < 0)? std::max(0.f, slack / wns) : 0;
-@@ -185,6 +206,9 @@ struct NetWeighting<T, NetWeightingScheme::LILITH> {
+@@ -184,6 +205,9 @@ struct NetWeighting<T, NetWeightingScheme::LILITH> {
+         net_weights[net_id] = max_net_weight;
        if (max_nw < net_weights[net_id]) max_nw = net_weights[net_id];
      }
 +    dreamplacePrint(kINFO,
@@ -55,4 +58,3 @@ diff --git a/dreamplace/ops/timing/src/net_weighting_scheme.h b/dreamplace/ops/t
      auto end = std::chrono::steady_clock::now();
      dreamplacePrint(kINFO, "finish net-weighting (%f s)\n",
        std::chrono::duration_cast<std::chrono::milliseconds>(
-         end - beg).count() * 0.001);

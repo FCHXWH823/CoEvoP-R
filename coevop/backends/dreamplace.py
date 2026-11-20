@@ -20,9 +20,11 @@ from coevop.objectives.terms import term_names, unsupported_terms_for_scope
 PATCH_MARKER = "_coevop_build_extra_ops"
 OLD_PATCH_MARKER = "_COEVOP_DEPLOYABLE_TERMS"
 PATCH_PATH = Path("patches/dreamplace/custom_objective_placeobj.patch")
+# The source series is generated against this DREAMPlace commit. Each patch is the diff from
+# the state left by the patch before it, so the series applies only in this order.
+DREAMPLACE_BASE_COMMIT = "644c547e75819ee05640c3f88114f66f9b0f88da"
 SOURCE_PATCH_SERIES = (
-    Path("patches/dreamplace/upstream_4_0_modern_cuda.patch"),
-    Path("patches/dreamplace/upstream_4_0_movable_block_compat.patch"),
+    Path("patches/dreamplace/modern_toolchain_compat.patch"),
     PATCH_PATH,
     Path("patches/dreamplace/timing_name_normalization.patch"),
     Path("patches/dreamplace/timing_pin_alias_enhancement.patch"),
@@ -114,12 +116,86 @@ def apply_patch(
     return True
 
 
+def _patch_file_steps(patch_file: Path) -> list[tuple[str, str, str]]:
+    """Return (path, blob before, blob after) for every file section of a git patch."""
+
+    steps: list[tuple[str, str, str]] = []
+    path: str | None = None
+    for line in patch_file.read_text(encoding="utf-8").splitlines():
+        if line.startswith("diff --git a/"):
+            path = line.split(" b/", 1)[1]
+        elif line.startswith("index ") and path is not None:
+            before, after = line.split()[1].split("..")
+            steps.append((path, before, after))
+            path = None
+    if not steps:
+        raise RuntimeError(f"{patch_file} has no file section with an index line")
+    return steps
+
+
+def _applied_patch_count(source: Path, patch_files: list[Path]) -> int:
+    """Return how many leading patches of the series the checkout already contains.
+
+    Every patch records the blob of each file before and after it. The blob of a file in the
+    checkout therefore tells which patches have been applied to it. An error is raised when a
+    file matches no step of the series or when the files disagree, so nothing is applied on top
+    of an unknown state.
+    """
+
+    chains: dict[str, list[tuple[int, str, str]]] = {}
+    for index, patch_file in enumerate(patch_files):
+        for path, before, after in _patch_file_steps(patch_file):
+            chains.setdefault(path, []).append((index, before, after))
+    lowest, highest = 0, len(patch_files)
+    for path, chain in chains.items():
+        if not (source / path).is_file():
+            raise RuntimeError(
+                f"{path} is missing from the DREAMPlace checkout. Fetch the submodules with "
+                "`git submodule update --init --recursive` and run the command again."
+            )
+        blob = subprocess.run(
+            ["git", "hash-object", "--", path],
+            cwd=source,
+            text=True,
+            capture_output=True,
+            check=True,
+        ).stdout.strip()
+        if blob.startswith(chain[0][1]):
+            low, high = 0, chain[0][0]
+        else:
+            for position, (index, _, after) in enumerate(chain):
+                if blob.startswith(after):
+                    low = index + 1
+                    high = chain[position + 1][0] if position + 1 < len(chain) else len(patch_files)
+                    break
+            else:
+                raise RuntimeError(
+                    f"{path} matches neither DREAMPlace commit {DREAMPLACE_BASE_COMMIT} "
+                    "nor any step of the patch series. Restore the file or start from a fresh "
+                    "checkout of that commit."
+                )
+        lowest, highest = max(lowest, low), min(highest, high)
+    if lowest > highest:
+        raise RuntimeError(
+            "the DREAMPlace checkout contains only some files of a patch. Start from a fresh "
+            f"checkout of commit {DREAMPLACE_BASE_COMMIT}."
+        )
+    return lowest
+
+
 def apply_source_patch_series(
     dreamplace_source: str | Path,
     *,
     repo_root: str | Path = ".",
+    allow_other_base: bool = False,
 ) -> dict[str, Any]:
-    """Apply the tracked DREAMPlace build and timing patches idempotently."""
+    """Apply the tracked DREAMPlace source patches in order.
+
+    The series is generated against ``DREAMPLACE_BASE_COMMIT``. A checkout at another commit is
+    refused before any file changes unless ``allow_other_base`` is set. Patches that the checkout
+    already contains are skipped. If a patch cannot be applied, the patches applied by this call
+    are reversed, so the checkout is left as it was.
+    """
 
     source = Path(dreamplace_source).resolve()
     if not (source / ".git").exists() or not (source / "CMakeLists.txt").is_file():
@@ -127,38 +203,61 @@ def apply_source_patch_series(
             "dreamplace_source must be the root of a DREAMPlace git checkout"
         )
     artifact_root = Path(repo_root).resolve()
-    results: list[dict[str, str]] = []
-    for relative in SOURCE_PATCH_SERIES:
-        patch_file = (artifact_root / relative).resolve()
+    patch_files = [(artifact_root / relative).resolve() for relative in SOURCE_PATCH_SERIES]
+    for patch_file in patch_files:
         if not patch_file.is_file():
             raise FileNotFoundError(patch_file)
-        reverse = subprocess.run(
-            ["git", "apply", "--recount", "--reverse", "--check", str(patch_file)],
-            cwd=source,
-            text=True,
-            capture_output=True,
-            check=False,
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=source,
+        text=True,
+        capture_output=True,
+        check=False,
+    ).stdout.strip()
+    if head != DREAMPLACE_BASE_COMMIT and not allow_other_base:
+        raise RuntimeError(
+            "the patch series is generated against DREAMPlace commit "
+            f"{DREAMPLACE_BASE_COMMIT}, but {source} is at {head or 'an unknown commit'}. "
+            f"Run `git checkout {DREAMPLACE_BASE_COMMIT}` and "
+            "`git submodule update --init --recursive` in the DREAMPlace checkout. "
+            "No file was changed."
         )
-        if reverse.returncode == 0:
-            results.append({"patch": relative.as_posix(), "status": "already_applied"})
-            continue
-        check = subprocess.run(
-            ["git", "apply", "--recount", "--check", str(patch_file)],
-            cwd=source,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        if check.returncode != 0:
-            detail = (check.stderr or check.stdout).strip()
-            raise RuntimeError(f"cannot apply {relative.as_posix()}: {detail}")
-        subprocess.run(
+    already_applied = _applied_patch_count(source, patch_files)
+    results = [
+        {"patch": relative.as_posix(), "status": "already_applied"}
+        for relative in SOURCE_PATCH_SERIES[:already_applied]
+    ]
+    applied_now: list[Path] = []
+    for relative, patch_file in zip(
+        SOURCE_PATCH_SERIES[already_applied:], patch_files[already_applied:]
+    ):
+        outcome = subprocess.run(
             ["git", "apply", "--recount", str(patch_file)],
             cwd=source,
-            check=True,
+            text=True,
+            capture_output=True,
+            check=False,
         )
+        if outcome.returncode != 0:
+            for applied in reversed(applied_now):
+                subprocess.run(
+                    ["git", "apply", "--recount", "--reverse", str(applied)],
+                    cwd=source,
+                    check=True,
+                )
+            detail = (outcome.stderr or outcome.stdout).strip()
+            raise RuntimeError(
+                f"cannot apply {relative.as_posix()}: {detail}. "
+                "The patches applied by this command were reversed."
+            )
+        applied_now.append(patch_file)
         results.append({"patch": relative.as_posix(), "status": "applied"})
-    return {"dreamplace_source": str(source), "patches": results}
+    return {
+        "dreamplace_source": str(source),
+        "base_commit": DREAMPLACE_BASE_COMMIT,
+        "head_commit": head,
+        "patches": results,
+    }
 
 
 def _find_placeobj_backup(placeobj: Path) -> Path | None:

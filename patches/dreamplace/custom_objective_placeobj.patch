@@ -1,5 +1,5 @@
 diff --git a/dreamplace/NonLinearPlace.py b/dreamplace/NonLinearPlace.py
-index 054e4aa..ae5f58f 100644
+index 054e4aa..a54dc86 100644
 --- a/dreamplace/NonLinearPlace.py
 +++ b/dreamplace/NonLinearPlace.py
 @@ -394,6 +394,8 @@ class NonLinearPlace(BasicPlace.BasicPlace):
@@ -42,8 +42,7 @@ index 054e4aa..ae5f58f 100644
                          # logging.debug("update density weight %.3f ms" % ((time.time()-t2)*1000))
                          if Llambda_stop_criterion(Lgamma_step, Llambda_density_weight_step, Llambda_metrics):
                              break
-@@ -774,7 +789,9 @@ class NonLinearPlace(BasicPlace.BasicPlace):
-                                 model.op_collections.density_overflow_op.reset()
+@@ -772,6 +787,8 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                                  model.op_collections.pin_utilization_map_op.reset()
                                  model.initialize_density_weight(params, placedb)
                                  model.density_weight.mul_(0.1 / params.density_weight)
@@ -71,7 +70,7 @@ index 054e4aa..ae5f58f 100644
 \ No newline at end of file
 +        return all_metrics
 diff --git a/dreamplace/PlaceObj.py b/dreamplace/PlaceObj.py
-index c1d45e2..c5d37eb 100644
+index c1d45e2..284b0e5 100644
 --- a/dreamplace/PlaceObj.py
 +++ b/dreamplace/PlaceObj.py
 @@ -8,6 +8,7 @@
@@ -200,7 +199,7 @@ index c1d45e2..c5d37eb 100644
          ### build multiple density op for multi-electric field
          if len(self.placedb.regions) > 0:
              self.op_collections.fence_region_density_ops, self.op_collections.fence_region_density_merged_op, self.op_collections.fence_region_density_overflow_merged_op = self.build_multi_fence_region_density_op()
-@@ -290,6 +374,1073 @@ class PlaceObj(nn.Module):
+@@ -290,6 +374,1071 @@ class PlaceObj(nn.Module):
              self.routability_Lsub_iteration = self.Lsub_iteration
          self.start_fence_region_density = False
  
@@ -1272,7 +1271,7 @@ index c1d45e2..c5d37eb 100644
      def obj_fn(self, pos):
          """
          @brief Compute objective.
-@@ -317,6 +1457,42 @@ class PlaceObj(nn.Module):
+@@ -317,6 +1466,42 @@ class PlaceObj(nn.Module):
          else:
              result = torch.add(self.wirelength, self.density, alpha=(self.density_factor * self.density_weight).item())
  
@@ -1315,7 +1314,7 @@ index c1d45e2..c5d37eb 100644
          return result
  
      def obj_and_grad_fn_old(self, pos_w, pos_g=None, admm_multiplier=None):
-@@ -406,7 +1582,43 @@ class PlaceObj(nn.Module):
+@@ -406,7 +1591,43 @@ class PlaceObj(nn.Module):
          if obj.requires_grad:
            obj.backward()
  
@@ -1360,7 +1359,7 @@ index c1d45e2..c5d37eb 100644
  
          return obj, pos.grad
  
-@@ -1148,6 +2360,3 @@ class PlaceObj(nn.Module):
+@@ -1148,6 +2369,3 @@ class PlaceObj(nn.Module):
  
          self.op_collections.fence_region_density_overflow_merged_op = merged_density_overflow_op
          return self.op_collections.fence_region_density_ops, self.op_collections.fence_region_density_merged_op, self.op_collections.fence_region_density_overflow_merged_op

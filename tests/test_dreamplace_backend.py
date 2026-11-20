@@ -1,12 +1,18 @@
 import json
 import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+import coevop.backends.dreamplace as dreamplace_backend
 from coevop.backends.dreamplace import (
+    SOURCE_PATCH_SERIES,
+    _patch_file_steps,
+    apply_source_patch_series,
     is_patch_applied,
     make_run_config,
     parse_dreamplace_log,
@@ -427,3 +433,131 @@ def test_dreamplace_patch_preserves_exact_native_identity_control() -> None:
     assert "def coevop_sync_native_identity_state" in patch
     assert "model.coevop_sync_native_identity_state()" in patch
     assert "output_scale = 1.0" in patch
+
+
+def test_source_patch_series_is_one_ordered_chain() -> None:
+    last_blob: dict[str, str] = {}
+    for relative in SOURCE_PATCH_SERIES:
+        assert b"\r" not in relative.read_bytes()
+        for path, before, after in _patch_file_steps(relative):
+            if path in last_blob:
+                assert before == last_blob[path], f"{relative} does not continue {path}"
+            last_blob[path] = after
+    assert len(set(SOURCE_PATCH_SERIES)) == len(SOURCE_PATCH_SERIES)
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", *args],
+        cwd=cwd,
+        text=True,
+        capture_output=True,
+        check=True,
+    ).stdout
+
+
+@pytest.fixture
+def small_patch_series(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """A small checkout and a series of three patches over two of its files."""
+
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    source = tmp_path / "source"
+    source.mkdir()
+    _git(source, "init", "-q")
+    _git(source, "config", "core.autocrlf", "false")
+    (source / "CMakeLists.txt").write_text("project(demo)\n", newline="\n")
+    (source / "a.txt").write_text("one\ntwo\nthree\n", newline="\n")
+    (source / "b.txt").write_text("alpha\nbeta\n", newline="\n")
+    _git(source, "add", "-A")
+    _git(source, "commit", "-q", "-m", "base")
+    base = _git(source, "rev-parse", "HEAD").strip()
+    artifact = tmp_path / "artifact"
+    (artifact / "patches").mkdir(parents=True)
+    edits = [
+        ("a.txt", "one\nTWO\nthree\n"),
+        ("b.txt", "alpha\nbeta\ngamma\n"),
+        ("a.txt", "one\nTWO\nthree\nfour\n"),
+    ]
+    series = []
+    for number, (name, content) in enumerate(edits):
+        (source / name).write_text(content, newline="\n")
+        relative = Path("patches") / f"step{number}.patch"
+        (artifact / relative).write_text(_git(source, "diff"), newline="\n")
+        _git(source, "commit", "-q", "-am", f"step {number}")
+        series.append(relative)
+    _git(source, "reset", "-q", "--hard", base)
+    monkeypatch.setattr(dreamplace_backend, "SOURCE_PATCH_SERIES", tuple(series))
+    monkeypatch.setattr(dreamplace_backend, "DREAMPLACE_BASE_COMMIT", base)
+    return source, artifact
+
+
+def test_source_patch_series_applies_once_and_skips_afterwards(
+    small_patch_series: tuple[Path, Path],
+) -> None:
+    source, artifact = small_patch_series
+
+    first = apply_source_patch_series(source, repo_root=artifact)
+    second = apply_source_patch_series(source, repo_root=artifact)
+
+    assert [item["status"] for item in first["patches"]] == ["applied"] * 3
+    assert [item["status"] for item in second["patches"]] == ["already_applied"] * 3
+    assert (source / "a.txt").read_text() == "one\nTWO\nthree\nfour\n"
+    assert (source / "b.txt").read_text() == "alpha\nbeta\ngamma\n"
+
+
+def test_source_patch_series_continues_after_the_first_patches(
+    small_patch_series: tuple[Path, Path],
+) -> None:
+    source, artifact = small_patch_series
+    _git(source, "apply", str(artifact / "patches" / "step0.patch"))
+
+    result = apply_source_patch_series(source, repo_root=artifact)
+
+    assert [item["status"] for item in result["patches"]] == [
+        "already_applied",
+        "applied",
+        "applied",
+    ]
+    assert (source / "a.txt").read_text() == "one\nTWO\nthree\nfour\n"
+
+
+def test_source_patch_series_refuses_another_commit(
+    small_patch_series: tuple[Path, Path],
+) -> None:
+    source, artifact = small_patch_series
+    (source / "CMakeLists.txt").write_text("project(other)\n", newline="\n")
+    _git(source, "commit", "-q", "-am", "another commit")
+
+    with pytest.raises(RuntimeError, match="generated against DREAMPlace commit"):
+        apply_source_patch_series(source, repo_root=artifact)
+    assert (source / "a.txt").read_text() == "one\ntwo\nthree\n"
+
+    result = apply_source_patch_series(source, repo_root=artifact, allow_other_base=True)
+    assert [item["status"] for item in result["patches"]] == ["applied"] * 3
+
+
+def test_source_patch_series_refuses_unknown_file_content(
+    small_patch_series: tuple[Path, Path],
+) -> None:
+    source, artifact = small_patch_series
+    (source / "a.txt").write_text("edited by hand\n", newline="\n")
+
+    with pytest.raises(RuntimeError, match="matches neither"):
+        apply_source_patch_series(source, repo_root=artifact)
+    assert (source / "b.txt").read_text() == "alpha\nbeta\n"
+
+
+def test_source_patch_series_reverses_its_changes_when_a_patch_fails(
+    small_patch_series: tuple[Path, Path],
+) -> None:
+    source, artifact = small_patch_series
+    last_patch = artifact / "patches" / "step2.patch"
+    last_patch.write_text(
+        last_patch.read_text().replace(" three\n", " another line\n"), newline="\n"
+    )
+
+    with pytest.raises(RuntimeError, match="were reversed"):
+        apply_source_patch_series(source, repo_root=artifact)
+    assert (source / "a.txt").read_text() == "one\ntwo\nthree\n"
+    assert (source / "b.txt").read_text() == "alpha\nbeta\n"

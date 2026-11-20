@@ -1,9 +1,11 @@
+diff --git a/dreamplace/ops/timing/src/timing_cpp.cpp b/dreamplace/ops/timing/src/timing_cpp.cpp
+index e9c4688..4563778 100644
 --- a/dreamplace/ops/timing/src/timing_cpp.cpp
 +++ b/dreamplace/ops/timing/src/timing_cpp.cpp
-@@ -25,17 +25,50 @@
+@@ -25,17 +25,50 @@ static inline std::string coevopTimingAlias(std::string name) {
    return name;
  }
-
+ 
 +static inline std::string coevopTimingDotAlias(std::string name) {
 +  name.erase(std::remove(name.begin(), name.end(), '\\'), name.end());
 +  std::replace(name.begin(), name.end(), '/', '.');
@@ -57,7 +59,7 @@
    }
    return aliases;
  }
-@@ -47,6 +80,15 @@
+@@ -47,6 +80,15 @@ static inline std::string coevopResolveTimingName(
    if (iter != aliases.end()) return iter->second;
    iter = aliases.find(coevopTimingAlias(name));
    if (iter != aliases.end()) return iter->second;
@@ -72,3 +74,4 @@
 +  }
    return std::string();
  }
+ 

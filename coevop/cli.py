@@ -348,6 +348,7 @@ def _cmd_dreamplace_source_patches(args: argparse.Namespace) -> int:
         apply_source_patch_series(
             args.source_root,
             repo_root=Path.cwd(),
+            allow_other_base=args.allow_other_base,
         )
     )
     return 0
@@ -570,6 +571,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Apply the complete DREAMPlace source patch series before building.",
     )
     cmd.add_argument("--source-root", required=True)
+    cmd.add_argument(
+        "--allow-other-base",
+        action="store_true",
+        help="Apply the series to a checkout that is not at the commit it was generated against.",
+    )
     cmd.set_defaults(func=_cmd_dreamplace_source_patches)
     cmd = commands.add_parser("dreamplace-run", help="Run one DREAMPlace objective.")
     _config_arg(cmd)

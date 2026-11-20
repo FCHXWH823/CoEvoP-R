@@ -1,4 +1,5 @@
 diff --git a/dreamplace/ops/timing/src/timing_cpp.cpp b/dreamplace/ops/timing/src/timing_cpp.cpp
+index da5e8d2..611bde0 100644
 --- a/dreamplace/ops/timing/src/timing_cpp.cpp
 +++ b/dreamplace/ops/timing/src/timing_cpp.cpp
 @@ -297,22 +297,35 @@ int timingCppLauncher(
@@ -6,7 +7,7 @@ diff --git a/dreamplace/ops/timing/src/timing_cpp.cpp b/dreamplace/ops/timing/sr
      auto& net = net_iter->second;
      const int degree = netpin_start[i + 1] - netpin_start[i];
 -    const int root = flat_netpin[netpin_start[i]];
-
+ 
      // Validate all real pins before mutating the RC tree. If any pin cannot
      // be resolved in the timer, skip this net as incomplete timing collateral.
      bool coevop_missing_pin = false;
@@ -42,7 +43,7 @@ diff --git a/dreamplace/ops/timing/src/timing_cpp.cpp b/dreamplace/ops/timing/sr
        ++coevop_skipped_pins;
        continue;
      }
-@@ -324,9 +337,7 @@ int timingCppLauncher(
+@@ -328,9 +341,7 @@ int timingCppLauncher(
        if (index < degree) {
          int pin = flat_netpin[index + netpin_start[i]];
          name = pin_names[pin];
@@ -53,7 +54,7 @@ diff --git a/dreamplace/ops/timing/src/timing_cpp.cpp b/dreamplace/ops/timing/sr
          if (!tree.node(name)) tree.insert_node(name, 0);
          // Set the inner pin pointer of this rc node.
          auto pin_iter = timer.pins().find(name);
-@@ -472,11 +483,5 @@ int timingCppLauncher(
+@@ -468,13 +479,7 @@ int timingCppLauncher(
        emplace_rc_node(global2inner_map[root]);
      }
      // Assign root node to this RC tree.
@@ -66,3 +67,5 @@ diff --git a/dreamplace/ops/timing/src/timing_cpp.cpp b/dreamplace/ops/timing/sr
 -    tree.assign_root(resolved_root_name);
 +    tree.assign_root(coevop_timer_root->name());
      tree.update_rc_timing();
+ 
+     // Dump some useful information for debugging.

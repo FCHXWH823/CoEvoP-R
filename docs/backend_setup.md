@@ -25,9 +25,11 @@ $OPENROAD_FLOW_ROOT/flow/platforms/asap7/
 
 ## DREAMPlace
 
-Apply the complete patch series to a DREAMPlace 4.0 source checkout, then build the installed runtime.
+Apply the complete patch series to a source checkout of DREAMPlace commit `644c547e75819ee05640c3f88114f66f9b0f88da` with its submodules, then build the installed runtime.
 
 ```bash
+git -C /path/to/DREAMPlace checkout 644c547e75819ee05640c3f88114f66f9b0f88da
+git -C /path/to/DREAMPlace submodule update --init --recursive
 python3 -m coevop.cli dreamplace-apply-source-patches \
   --source-root /path/to/DREAMPlace
 cd /path/to/DREAMPlace

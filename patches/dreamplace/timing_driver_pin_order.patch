@@ -1,4 +1,5 @@
 diff --git a/dreamplace/ops/timing/src/timing_cpp.cpp b/dreamplace/ops/timing/src/timing_cpp.cpp
+index 611bde0..103739c 100644
 --- a/dreamplace/ops/timing/src/timing_cpp.cpp
 +++ b/dreamplace/ops/timing/src/timing_cpp.cpp
 @@ -302,8 +302,10 @@ int timingCppLauncher(
@@ -38,9 +39,9 @@ diff --git a/dreamplace/ops/timing/src/timing_cpp.cpp b/dreamplace/ops/timing/sr
 +      std::swap(coevop_resolved_pin_names[0], coevop_resolved_pin_names[root_index]);
 +    }
 +    root = coevop_pin_order[0];
-
+ 
      auto& tree = net.emplace_rct();
-
+ 
 @@ -339,8 +349,7 @@ int timingCppLauncher(
          [&](int index) -> std::string {
        auto name = net_names[i] + ":" + std::to_string(index - degree + 1);
@@ -52,7 +53,7 @@ diff --git a/dreamplace/ops/timing/src/timing_cpp.cpp b/dreamplace/ops/timing/sr
          if (!tree.node(name)) tree.insert_node(name, 0);
          // Set the inner pin pointer of this rc node.
 @@ -370,7 +379,7 @@ int timingCppLauncher(
-
+ 
      // Define an empty edge vector.
      for (int j = 0; j < degree; ++j) {
 -      int pin = flat_netpin[j + netpin_start[i]];

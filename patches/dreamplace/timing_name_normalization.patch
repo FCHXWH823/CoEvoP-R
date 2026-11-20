@@ -1,16 +1,17 @@
-diff -uNr a/dreamplace/ops/timing/src/timing_cpp.cpp b/dreamplace/ops/timing/src/timing_cpp.cpp
---- a/dreamplace/ops/timing/src/timing_cpp.cpp	2026-07-02 03:45:10.558809423 -0600
-+++ b/dreamplace/ops/timing/src/timing_cpp.cpp	2026-07-02 03:45:10.558809423 -0600
+diff --git a/dreamplace/ops/timing/src/timing_cpp.cpp b/dreamplace/ops/timing/src/timing_cpp.cpp
+index 9609e5a..e9c4688 100644
+--- a/dreamplace/ops/timing/src/timing_cpp.cpp
++++ b/dreamplace/ops/timing/src/timing_cpp.cpp
 @@ -1,9 +1,57 @@
  #include "timing_cpp.h"
-
+ 
  #include <flute.hpp>
 +#include <algorithm>
 +#include <atomic>
 +#include <unordered_map>
-
+ 
  DREAMPLACE_BEGIN_NAMESPACE
-
+ 
 +
 +namespace {
 +
@@ -59,7 +60,7 @@ diff -uNr a/dreamplace/ops/timing/src/timing_cpp.cpp b/dreamplace/ops/timing/src
  ///
  /// \brief perform timing analysis.
  /// \param x the horizontal coordinates of cell locations.
-@@ -149,6 +197,10 @@
+@@ -149,6 +197,10 @@ int timingCppLauncher(
    // a scaling to convert the input data types into integers.
    constexpr const int scale = 1000;  // flute only supports integers.
    int num_nets = net_names.size();
@@ -67,10 +68,10 @@ diff -uNr a/dreamplace/ops/timing/src/timing_cpp.cpp b/dreamplace/ops/timing/src
 +  auto coevop_pin_alias = coevopBuildTimingAliasMap(timer.pins());
 +  std::atomic<int> coevop_skipped_nets(0);
 +  std::atomic<int> coevop_skipped_pins(0);
-
+ 
    // We traverse all the nets in the netlist.
    omp_lock_t lock;
-@@ -158,15 +210,41 @@
+@@ -158,15 +210,41 @@ int timingCppLauncher(
      // The reference to the net instance in the timer.
      // We are goint to add RC nodes and RC edges into the RC tree stored
      // as the instance variable in this net.
@@ -93,7 +94,7 @@ diff -uNr a/dreamplace/ops/timing/src/timing_cpp.cpp b/dreamplace/ops/timing/src
 -    auto& tree = net.emplace_rct();
      const int degree = netpin_start[i + 1] - netpin_start[i];
      const int root = flat_netpin[netpin_start[i]];
-
+ 
 +    // Validate all real pins before mutating the RC tree. If any pin cannot
 +    // be resolved in the timer, skip this net as incomplete timing collateral.
 +    bool coevop_missing_pin = false;
@@ -117,7 +118,7 @@ diff -uNr a/dreamplace/ops/timing/src/timing_cpp.cpp b/dreamplace/ops/timing/src
      // This is a lambda expression takes a local pin index in this net as input
      // and insert node into the rc tree if the node has not been inserted yet.
      // The name of rc node will be returned.
-@@ -175,12 +253,16 @@
+@@ -175,12 +253,16 @@ int timingCppLauncher(
        auto name = net_names[i] + ":" + std::to_string(index - degree + 1);
        if (index < degree) {
          name = pin_names[flat_netpin[index + netpin_start[i]]];
@@ -137,7 +138,7 @@ diff -uNr a/dreamplace/ops/timing/src/timing_cpp.cpp b/dreamplace/ops/timing/src
          tree.node(name)->pin(pin_iter->second);
        } else {  // This rc node is a Steiner point.
          if (!tree.node(name)) tree.insert_node(name, 0);
-@@ -311,7 +393,13 @@
+@@ -311,7 +393,13 @@ int timingCppLauncher(
        emplace_rc_node(global2inner_map[root]);
      }
      // Assign root node to this RC tree.
@@ -150,9 +151,9 @@ diff -uNr a/dreamplace/ops/timing/src/timing_cpp.cpp b/dreamplace/ops/timing/src
 +    }
 +    tree.assign_root(resolved_root_name);
      tree.update_rc_timing();
-
+ 
      // Dump some useful information for debugging.
-@@ -324,6 +412,13 @@
+@@ -324,6 +412,13 @@ int timingCppLauncher(
      timer.insert_frontier(*net.root());
      omp_unset_lock(&lock);
    }

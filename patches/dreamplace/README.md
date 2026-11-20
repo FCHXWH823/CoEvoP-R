@@ -12,6 +12,25 @@ python3 -m coevop.cli dreamplace-status
 
 The final status must report `placeobj_patch_applied: true`.
 
+## Base commit and order
+
+The patches are generated against DREAMPlace commit `644c547e75819ee05640c3f88114f66f9b0f88da`, the upstream `master` branch of 19 February 2026, with its submodules checked out. Each patch is the diff from the state left by the patch before it, so the series applies only in the following order.
+
+```text
+modern_toolchain_compat.patch
+custom_objective_placeobj.patch
+timing_name_normalization.patch
+timing_pin_alias_enhancement.patch
+timing_node_names_interface.patch
+timing_driver_root.patch
+timing_driver_pin_order.patch
+timing_high_degree_guard.patch
+timing_net_weighting_robustness.patch
+numpy2_compat.patch
+```
+
+`dreamplace-apply-source-patches` applies this series to a source checkout before the build. It verifies the commit and the files first, skips patches that are already present, and reverses its own changes if a patch fails.
+
 ## Runtime boundary
 
 `custom_objective_placeobj.patch` adds the following capabilities.
@@ -34,14 +53,14 @@ The timing patches adapt the bundled OpenTimer interface to flattened ChiPBench 
 timing_name_normalization.patch
 timing_pin_alias_enhancement.patch
 timing_node_names_interface.patch
-timing_net_weighting_robustness.patch
 timing_driver_root.patch
 timing_driver_pin_order.patch
 timing_high_degree_guard.patch
+timing_net_weighting_robustness.patch
 ```
 
 The platform prepares run-local Verilog and SDC files and records every normalization in the timing run directory. Timing evidence is admitted only when WNS and TNS are finite and the configured net-coverage threshold is satisfied.
 
 ## Compatibility patches
 
-`numpy2_compat.patch` supports NumPy 2.x installations. `upstream_4_0_modern_cuda.patch` and `upstream_4_0_movable_block_compat.patch` provide the tracked DREAMPlace 4.0 build and mixed-size compatibility changes.
+`numpy2_compat.patch` supports NumPy 2.x installations. `modern_toolchain_compat.patch` lets the source build with CUDA 12 and current PyTorch headers, and it keeps the OpenTimer unit-test programs out of the default build. Support for newer GPU architectures and for movable macro blocks is already part of the base commit.
