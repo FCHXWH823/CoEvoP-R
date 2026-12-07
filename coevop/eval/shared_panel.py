@@ -41,6 +41,7 @@ class SharedPanel:
     timing_mode: str
     stop_overflow: float | None
     designs: list[SharedPanelDesign]
+    require_stage_exits: bool = False
 
 
 @dataclass(frozen=True)
@@ -114,6 +115,7 @@ def load_shared_panel(path: str | Path) -> SharedPanel:
             else None
         ),
         designs=designs,
+        require_stage_exits=bool(payload.get("require_stage_exits", False)),
     )
 
 
@@ -127,6 +129,8 @@ def write_dreamplace_panel(panel: SharedPanel, output: str | Path) -> Path:
         f"log_interval = {panel.log_interval}",
         f'timing_mode = "{panel.timing_mode}"',
     ]
+    if panel.require_stage_exits:
+        lines.append("require_stage_exits = true")
     if panel.gpu is not None:
         lines.append(f"gpu = {panel.gpu}")
     if panel.stop_overflow is not None:

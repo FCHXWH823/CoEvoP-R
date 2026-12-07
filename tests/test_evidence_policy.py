@@ -385,6 +385,8 @@ def test_routed_feedback_accumulates_every_round_for_the_prompt(monkeypatch, tmp
     config = replace(config, tier3_panel=str(panel), tier3_top_k=1)
     database = ObjectiveProgramDatabase(tmp_path / "db")
     gains = {20: ("obj_first", -10.0), 40: ("obj_second", -12.5)}
+    for name in ("default.def", "candidate.def"):
+        (tmp_path / name).touch()
 
     def fake_route(**kwargs):
         placements = json.loads(Path(kwargs["placements_path"]).read_text())
@@ -393,8 +395,8 @@ def test_routed_feedback_accumulates_every_round_for_the_prompt(monkeypatch, tmp
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(
             "design,objective_id,seed,status,routed_wirelength_delta_pct,"
-            "grt_overflow_delta_pct,wns_gain_ns,tns_gain_ns\n"
-            f"bp_fe,{objective_id},1000,success,{gains[placements['iteration']][1]},-20,0.25,4.0\n",
+            "grt_overflow_delta_pct,wns_gain_ns,tns_gain_ns,pair_status,metrics_stage,drc_count_delta_pct\n"
+            f"bp_fe,{objective_id},1000,success,{gains[placements['iteration']][1]},-20,0.25,4.0,matched,final_route,117\n",
             encoding="utf-8",
         )
         return {"comparison_csv": str(output), "success_count": 1}
@@ -404,8 +406,8 @@ def test_routed_feedback_accumulates_every_round_for_the_prompt(monkeypatch, tmp
         comparison = tmp_path / f"tier2_{iteration}.csv"
         comparison.write_text(
             "design,objective_id,seed,status,output_artifact\n"
-            "bp_fe,default,1000,success,default.def\n"
-            f"bp_fe,{objective_id},1000,success,candidate.def\n",
+            f"bp_fe,default,1000,success,{tmp_path / 'default.def'}\n"
+            f"bp_fe,{objective_id},1000,success,{tmp_path / 'candidate.def'}\n",
             encoding="utf-8",
         )
         program = ObjectiveProgram(
@@ -439,11 +441,11 @@ def test_routed_feedback_accumulates_every_round_for_the_prompt(monkeypatch, tmp
     assert prompt_view["routed_round_count"] == 2
     assert prompt_view["latest_generation"] == 40
     assert prompt_view["routed_candidates"] == [
-        "generation=40 program=program_obj_second rWL=-12.5 rOvf=-20 WNS=+0.25 TNS=+4",
-        "generation=20 program=program_obj_first rWL=-10 rOvf=-20 WNS=+0.25 TNS=+4",
+        "route_round=40 program=program_obj_second baseline=default parent_untested pairs=1/1 rWL=-12.5 GRT_overflow=-20 WNS=+0.25 TNS=+4 DRC=+117",
+        "route_round=20 program=program_obj_first baseline=default parent_untested pairs=1/1 rWL=-10 GRT_overflow=-20 WNS=+0.25 TNS=+4 DRC=+117",
     ]
     assert prompt_view["latest_round_per_design"] == [
-        "program=program_obj_second design=bp_fe rWL=-12.5 rOvf=-20 WNS=+0.25 TNS=+4"
+        "program=program_obj_second design=bp_fe seed=1000 stage=final_route pair=matched status=success failure=- rWL=-12.5 GRT_overflow=-20 WNS=+0.25 TNS=+4 DRC=+117"
     ]
 
 
@@ -586,3 +588,16 @@ def test_net_weight_policy_needs_in_loop_timing_collateral(tmp_path: Path) -> No
     assert reason is not None
     assert "update_net_weights needs timing analysis during placement" in reason
     assert "bp_fe" in reason
+
+
+def test_routed_failure_text_names_stage_and_side() -> None:
+    from coevop.eval.openevolve_tier2 import _routed_failure_text
+
+    assert _routed_failure_text({"failure_stage": "timeout", "metrics_stage": "partial_grt"}) == \
+        "timeout (last finished grt, likely in drt)"
+    assert _routed_failure_text({"failure_stage": "timeout", "metrics_stage": "partial_placeopt"}) == \
+        "timeout (last finished resize, likely in dp)"
+    assert _routed_failure_text({"failure_stage": "timeout"}) == "timeout (step unknown)"
+    assert _routed_failure_text({"failure_stage": "timeout", "metrics_stage": "odd"}) == "timeout (step unknown)"
+    assert "not a candidate failure" in _routed_failure_text(
+        {"failure_stage": "timeout", "metrics_stage": "partial_placeopt", "pair_status": "missing_baseline"})

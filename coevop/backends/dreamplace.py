@@ -467,6 +467,7 @@ _GLOBAL_PLACE_ITER_RE = re.compile(
 
 
 def parse_dreamplace_log(log_path: str | Path) -> dict[str, Any]:
+    from coevop.backends.gp_termination import STAGE_EXIT
     path = Path(log_path)
     metrics: dict[str, Any] = {
         "custom_objective": {
@@ -507,6 +508,15 @@ def parse_dreamplace_log(log_path: str | Path) -> dict[str, Any]:
 
     log_text = path.read_text(encoding="utf-8", errors="replace")
     for line in log_text.splitlines():
+        if "COEVOP_GP_STAGE" in line:
+            match = STAGE_EXIT.search(line)
+            if match:
+                n, total, outer, cap, reason = match.groups()
+                metrics.setdefault("gp_stage_exits", []).append(
+                    [int(n), int(total), int(outer), int(cap), reason]
+                )
+            else:
+                metrics.setdefault("gp_stage_exits", []).append([0, 0, 0, 0, "invalid"])
         global_place_iteration = _GLOBAL_PLACE_ITER_RE.search(line)
         if global_place_iteration:
             metrics["global_place_iterations_completed"] = max(

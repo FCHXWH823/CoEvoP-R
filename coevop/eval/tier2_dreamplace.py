@@ -6,6 +6,7 @@ import csv
 import json
 import math
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -25,6 +26,7 @@ from coevop.backends.dreamplace import (
     run_dreamplace,
     write_run_summary,
 )
+from coevop.backends.gp_termination import RECOVERED, placement_completion
 from coevop.eval.macro_preflight import (
     audit_output_macro_coordinates,
     load_hard_macro_components,
@@ -58,6 +60,7 @@ TIER2_TABLE_COLUMNS = [
     "requested_iterations",
     "completed_iterations",
     "iteration_budget_satisfied",
+    "gp_completion_reason",
     "custom_objective_calls",
     "custom_total",
     "custom_grad_norm",
@@ -90,6 +93,7 @@ class DreamPlacePanel:
     designs: list[DreamPlaceDesign]
     stop_overflow: float | None = None
     driver: str | None = None
+    require_stage_exits: bool = False
 
 
 @dataclass(frozen=True)
@@ -138,6 +142,10 @@ class Tier2Result:
     timing_policy_update_count: int = 0
     timing_policy_summary_json: str = "{}"
 
+    @property
+    def gp_completion_reason(self) -> str:
+        return str(self.metrics.get("gp_completion_reason") or "unavailable")
+
 
 def load_panel(path: str | Path) -> DreamPlacePanel:
     panel_path = Path(path)
@@ -181,6 +189,7 @@ def load_panel(path: str | Path) -> DreamPlacePanel:
             else None
         ),
         driver=str(payload["driver"]) if payload.get("driver") else None,
+        require_stage_exits=bool(payload.get("require_stage_exits", False)),
     )
 
 
@@ -347,11 +356,18 @@ def build_comparison_rows(results: list[Tier2Result]) -> list[dict[str, Any]]:
         baseline = by_key.get((result.design, result.seed, baseline_id))
         row = _result_csv_row(result)
         row["baseline_objective_id"] = baseline_id
+        row["pair_status"] = (
+            "candidate_failed" if result.status != "success" else
+            "missing_baseline" if baseline is None else
+            "baseline_failed" if baseline.status != "success" else "matched"
+        )
+        if result.status != "success" or baseline is None or baseline.status != "success":
+            baseline = None
         row["hpwl_delta_pct"] = _delta_pct(result.hpwl, baseline.hpwl if baseline else None)
         row["overflow_delta_pct"] = _delta_pct(result.overflow, baseline.overflow if baseline else None)
         row["wns_delta"] = _delta_value(result.wns, baseline.wns if baseline else None)
         row["tns_delta"] = _delta_value(result.tns, baseline.tns if baseline else None)
-        row["tier2_score"] = _tier2_score(row, result.status)
+        row["tier2_score"] = _tier2_score(row, result.status) if baseline else None
         row["seed_variance_penalty"] = _seed_variance_penalty(results, result.design, result.objective_id)
         rows.append(row)
     return rows
@@ -365,6 +381,7 @@ def write_metrics_csv(results: list[Tier2Result], output: str | Path) -> Path:
 def write_comparison_csv(rows: list[dict[str, Any]], output: str | Path) -> Path:
     fieldnames = TIER2_TABLE_COLUMNS + [
         "baseline_objective_id",
+        "pair_status",
         "hpwl_delta_pct",
         "overflow_delta_pct",
         "wns_delta",
@@ -468,6 +485,11 @@ def _run_one_cell(
     run_dir = run_root / _safe_name(design.name) / _safe_name(objective.objective_id) / f"seed_{seed}"
     summary_path = run_dir / "run_summary.json"
     if resume and summary_path.is_file():
+        if panel.stop_overflow is not None:
+            saved_config = run_dir / "dreamplace_config.json"
+            saved = json.loads(saved_config.read_text(encoding="utf-8")) if saved_config.is_file() else {}
+            if saved.get("stop_overflow") != panel.stop_overflow:
+                raise ValueError("Cached stop_overflow differs or is unrecorded; use a new run directory")
         previous = _load_result_from_summary(
             summary_path,
             design.name,
@@ -477,6 +499,7 @@ def _run_one_cell(
             require_output_artifact=require_output_artifact,
             require_def_output=require_def_output,
             expected_iterations=panel.iterations,
+            require_stage_exits=panel.require_stage_exits,
         )
         if previous.status == "success" or not retry_failed:
             # Resume revalidates legacy summaries against the current artifact
@@ -557,6 +580,7 @@ def _run_one_cell(
         require_def_output=require_def_output,
         macro_runtime_requirement=macro_runtime_requirement,
         requested_iterations=panel.iterations,
+        require_stage_exits=panel.require_stage_exits,
     )
     _write_json(asdict(result), summary_path)
     return result
@@ -575,6 +599,7 @@ def _result_from_run(
     require_def_output: bool = False,
     macro_runtime_requirement: dict[str, Any] | None = None,
     requested_iterations: int = 0,
+    require_stage_exits: bool = False,
 ) -> Tier2Result:
     metrics = run.metrics or {}
     last = metrics.get("last", {})
@@ -582,15 +607,16 @@ def _result_from_run(
     timing_policy_trajectory = custom.get("timing_policy_trajectory") or []
     failure_stage = _failure_stage(run.returncode, metrics, last)
     completed_iterations = int(metrics.get("global_place_iterations_completed") or 0)
-    iteration_budget_satisfied = (
-        requested_iterations <= 0 or completed_iterations >= requested_iterations
-    )
+    iteration_budget_satisfied, stop_reason = placement_completion(metrics, requested_iterations, completed_iterations, require_stage_exits=require_stage_exits)
+    metrics["gp_completion_reason"] = stop_reason
     metrics["requested_iterations"] = int(requested_iterations)
     metrics["completed_iterations"] = completed_iterations
     metrics["iteration_budget_satisfied"] = iteration_budget_satisfied
     if failure_stage is None and not iteration_budget_satisfied:
-        failure_stage = "iteration_budget"
+        failure_stage = "placement_divergence" if stop_reason == "divergence_guard" else "iteration_budget"
     output_artifact = _find_output_artifact(run_dir)
+    if failure_stage is None and stop_reason == RECOVERED and not _recovery_finished(run.log_path, output_artifact):
+        failure_stage = "recovery_unverified"
     if failure_stage is None and require_output_artifact and output_artifact is None:
         failure_stage = "output_artifact"
     if (
@@ -722,6 +748,7 @@ def _load_result_from_summary(
     require_output_artifact: bool = False,
     require_def_output: bool = False,
     expected_iterations: int | None = None,
+    require_stage_exits: bool = False,
 ) -> Tier2Result:
     payload = json.loads(summary_path.read_text(encoding="utf-8"))
     if "metrics" in payload and "returncode" in payload:
@@ -735,7 +762,9 @@ def _load_result_from_summary(
             tool_versions=tool_versions or {},
             require_output_artifact=require_output_artifact,
             require_def_output=require_def_output,
-            requested_iterations=int(expected_iterations or 0),
+            requested_iterations=int(expected_iterations if expected_iterations is not None
+                                     else payload.get("requested_iterations", 0)),
+            require_stage_exits=require_stage_exits,
             macro_runtime_requirement=_macro_runtime_requirement(
                 payload.get("config_path") or ""
             ),
@@ -795,9 +824,8 @@ def _load_result_from_summary(
             reparsed.get("global_place_iterations_completed") or 0
         )
         metrics.update(reparsed)
-    iteration_budget_satisfied = (
-        requested_iterations <= 0 or completed_iterations >= requested_iterations
-    )
+    iteration_budget_satisfied, stop_reason = placement_completion(metrics, requested_iterations, completed_iterations, require_stage_exits=require_stage_exits)
+    metrics["gp_completion_reason"] = stop_reason
     payload["requested_iterations"] = requested_iterations
     payload["completed_iterations"] = completed_iterations
     payload["iteration_budget_satisfied"] = iteration_budget_satisfied
@@ -806,7 +834,11 @@ def _load_result_from_summary(
     metrics["iteration_budget_satisfied"] = iteration_budget_satisfied
     if payload.get("status") == "success" and not iteration_budget_satisfied:
         payload["status"] = "failed"
-        payload["failure_stage"] = "iteration_budget"
+        payload["failure_stage"] = "placement_divergence" if stop_reason == "divergence_guard" else "iteration_budget"
+    if (payload.get("status") == "success" and stop_reason == RECOVERED
+            and not _recovery_finished(payload.get("log_path"), payload.get("output_artifact"))):
+        payload["status"] = "failed"
+        payload["failure_stage"] = "recovery_unverified"
     result = Tier2Result(**payload)
     macro_validation = _validate_macro_runtime(
         result.metrics,
@@ -838,6 +870,18 @@ def _load_result_from_summary(
             }
         )
     return result
+
+
+def _recovery_finished(log_path: Any, def_path: Any) -> bool:
+    """A recovered GP result counts only when the solver log records LG and DP
+    finishing and the DEF is non-empty. This is a run record, not a legality check."""
+    try:
+        log = Path(log_path).read_text(encoding="utf-8", errors="replace")
+        return Path(def_path).stat().st_size > 0 and all(
+            re.search(p, log) for p in (r"(?<!Macro )legalization takes [\d.]+ seconds",
+                                        r"detailed placement takes [\d.]+ seconds"))
+    except (OSError, TypeError):
+        return False
 
 
 def _macro_runtime_requirement(base_config: str | Path) -> dict[str, Any]:

@@ -87,10 +87,12 @@ def test_scheduled_routed_evidence_updates_program_and_feedback(monkeypatch, tmp
         tier3_start_iteration=20,
     )
     comparison = tmp_path / "tier2.csv"
+    for name in ("default.def", "candidate.def"):
+        (tmp_path / name).touch()
     comparison.write_text(
         "design,objective_id,seed,status,output_artifact\n"
-        "bp_fe,default,1000,success,default.def\n"
-        "bp_fe,obj_candidate,1000,success,candidate.def\n",
+        f"bp_fe,default,1000,success,{tmp_path / 'default.def'}\n"
+        f"bp_fe,obj_candidate,1000,success,{tmp_path / 'candidate.def'}\n",
         encoding="utf-8",
     )
     program = ObjectiveProgram(
@@ -109,8 +111,8 @@ def test_scheduled_routed_evidence_updates_program_and_feedback(monkeypatch, tmp
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(
             "design,objective_id,seed,status,routed_wirelength_delta_pct,"
-            "grt_overflow_delta_pct,wns_gain_ns,tns_gain_ns\n"
-            "bp_fe,obj_candidate,1000,success,-10,-20,0.25,4.0\n",
+            "grt_overflow_delta_pct,wns_gain_ns,tns_gain_ns,pair_status\n"
+            "bp_fe,obj_candidate,1000,success,-10,-20,0.25,4.0,matched\n",
             encoding="utf-8",
         )
         return {"comparison_csv": str(output), "success_count": 1}
@@ -119,7 +121,7 @@ def test_scheduled_routed_evidence_updates_program_and_feedback(monkeypatch, tmp
     summary = _run_scheduled_tier3_feedback(
         config=config,
         database=database,
-        programs=[program],
+        programs=[],  # No accepted child this round; the earlier archive entry is routed.
         iteration=20,
         run_root=tmp_path / "run",
         chipbench_root=tmp_path / "chipbench",
@@ -134,6 +136,10 @@ def test_scheduled_routed_evidence_updates_program_and_feedback(monkeypatch, tmp
     assert program.metrics["post_route_tns_gain_ns"] == 4.0
     feedback = json.loads((tmp_path / "run" / "routed_feedback.json").read_text())
     assert feedback["evidence"][0]["objective_id"] == "obj_candidate"
+    again = _run_scheduled_tier3_feedback(config=config, database=database, programs=[],
+        iteration=40, run_root=tmp_path / "run", chipbench_root=tmp_path / "chipbench",
+        resume=False, retry_failed=False)
+    assert again["status"] == "skipped"
 
 
 def _shared_panel(tmp_path: Path) -> Path:
@@ -3101,6 +3107,7 @@ def test_rows_track_native_and_custom_default_deltas_independently():
             "seed": "1000",
             "objective_id": "default",
             "hpwl": "64.0",
+            "status": "success",
             "overflow": "0.98",
         },
         {
@@ -3108,6 +3115,7 @@ def test_rows_track_native_and_custom_default_deltas_independently():
             "seed": "1000",
             "objective_id": "custom_default",
             "hpwl": "100.0",
+            "status": "success",
             "overflow": "0.07",
         },
         {
@@ -3115,6 +3123,7 @@ def test_rows_track_native_and_custom_default_deltas_independently():
             "seed": "1000",
             "objective_id": "candidate",
             "hpwl": "101.0",
+            "status": "success",
             "overflow": "0.069",
         },
     ]
@@ -5309,6 +5318,8 @@ def test_openevolve_tier2_mock_loop_creates_memory_artifacts(monkeypatch, tmp_pa
                     "output_artifact": str(tmp_path / f"{spec.id}.def"),
                 }
             )
+        for row in rows:
+            row.update(hpwl=100 + row["hpwl_delta_pct"], overflow=(100 + row["overflow_delta_pct"]) / 1000)
         with comparison_csv.open("w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=list(rows[0]))
             writer.writeheader()
@@ -5435,6 +5446,8 @@ def test_openevolve_tier2_runs_heldout_generalization_after_evolution(monkeypatc
                     "output_artifact": str(tmp_path / f"{spec.id}.def"),
                 }
             )
+        for row in rows:
+            row.update(hpwl=100 + row["hpwl_delta_pct"], overflow=(100 + row["overflow_delta_pct"]) / 1000)
         with comparison_csv.open("w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=list(rows[0]))
             writer.writeheader()

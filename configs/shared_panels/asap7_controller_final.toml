@@ -1,6 +1,7 @@
 seeds = [1000, 1001, 1002]
 iterations = 1000
-stop_overflow = 0.0
+stop_overflow = 0.1
+require_stage_exits = true
 gpu = 1
 timeout_seconds = 7200
 log_interval = 10

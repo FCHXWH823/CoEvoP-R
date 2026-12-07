@@ -46,6 +46,8 @@ def classify_result(row: dict[str, Any], severe_threshold_pct: float = 10.0) -> 
     failure_stage = str(row.get("failure_stage") or "")
     if status != "success" or failure_stage in STRUCTURAL_FAILURE_STAGES:
         return "structural_failure"
+    if row.get("primary_pair_valid") is False or row.get("pair_status") not in (None, "", "matched"):
+        return "unpaired_reference"
     deltas = [
         _float_or_none(row.get("hpwl_delta_pct")),
         _float_or_none(row.get("overflow_delta_pct")),

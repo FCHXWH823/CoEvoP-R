@@ -1,0 +1,47 @@
+--- a/dreamplace/NonLinearPlace.py
++++ b/dreamplace/NonLinearPlace.py
+@@ -94,6 +94,7 @@
+ 
+             # global placement may run in multiple stages according to user specification
+             for cur_stage, global_place_params in enumerate(global_place_stages):
++                coevop_stop = "cap"
+ 
+                 # we formulate each stage as a 3-nested optimization problem
+                 # f_gamma(g_density(h(x) ; density weight) ; gamma)
+@@ -284,6 +285,7 @@
+ 
+                 # stopping criteria
+                 def Lgamma_stop_criterion(Lgamma_step, metrics, stop_mask=None):
++                    nonlocal coevop_stop
+                     with torch.no_grad():
+                         if len(metrics) > 1:
+                             cur_metric = metrics[-1][-1][-1]
+@@ -310,8 +312,10 @@
+                                         cur_metric.max_density[-1],
+                                     )
+                                 )
++                                coevop_stop = "converged"
+                                 return True
+                             if len(placedb.regions) > 0 and model.update_mask.sum() == 0:
++                                coevop_stop = "regions_done"
+                                 logging.debug("All regions stop updating, finish global placement")
+                                 return True
+                         # a heuristic to detect divergence and stop early
+@@ -323,6 +327,7 @@
+                                 cur_metric.overflow[-1] > prev_metric.overflow[-1]
+                                 and cur_metric.hpwl > best_metric[0].hpwl * 2
+                             ):
++                                coevop_stop = "divergence_guard"
+                                 return True
+                         return False
+ 
+@@ -823,6 +828,9 @@
+                             for param_group in optimizer.param_groups:
+                                 param_group["lr"] *= global_place_params["learning_rate_decay"]
+ 
++                logging.info("COEVOP_GP_STAGE stage=%d/%d outer=%d/%d reason=%s",
++                             cur_stage + 1, len(global_place_stages), Lgamma_step + 1,
++                             model.Lgamma_iteration, "rollback" if stop_placement else coevop_stop)
+                 # in case of divergence, use the best metric
+                 # last_metric = all_metrics[-1][-1][-1]
+                 # if (

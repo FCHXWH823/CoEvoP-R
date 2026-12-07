@@ -443,6 +443,7 @@ def test_resume_persists_revalidated_summary(
     )[0]
     run_dir = tmp_path / "tier2" / "toy" / "default" / "seed_1000"
     run_dir.mkdir(parents=True)
+    (run_dir / "dreamplace_config.json").write_text(json.dumps({"stop_overflow": panel.stop_overflow}))
     summary_path = run_dir / "run_summary.json"
     summary_path.write_text('{"status":"failed"}', encoding="utf-8")
     revalidated = tier2_dreamplace.Tier2Result(

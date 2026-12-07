@@ -1952,6 +1952,8 @@ def _validate_scoring_iteration_budgets(
             "iterations": int(panel.iterations),
             "minimum_iterations": minimum,
             "budget_satisfied": int(panel.iterations) >= minimum,
+            "stop_overflow": panel.stop_overflow,
+            "require_stage_exits": panel.require_stage_exits,
         }
         panels.append(row)
         if not row["budget_satisfied"]:
@@ -2028,6 +2030,7 @@ def run_openevolve_tier2(
 
     run_root = Path(run_dir)
     run_root.mkdir(parents=True, exist_ok=True)
+    _check_scoring_protocol(run_root, scoring_iteration_policy)
     _write_json(
         scoring_iteration_policy,
         run_root / "scoring_iteration_policy.json",
@@ -2799,13 +2802,13 @@ def _load_iteration_feedback(
     run_root: str | Path | None = None,
 ) -> dict[str, Any] | None:
     """Reload external feedback before each LLM prompt is built."""
-    if config.prior_feedback:
-        return _load_json(config.prior_feedback)
+    prior = _load_json(config.prior_feedback) if config.prior_feedback else None
     if run_root is not None:
         run_feedback = Path(run_root) / "routed_feedback.json"
         if run_feedback.exists():
-            return _routed_feedback_prompt_view(_load_json(str(run_feedback)))
-    return None
+            live = _routed_feedback_prompt_view(_load_json(str(run_feedback)))
+            return {"prior_feedback": prior, "current_run": live} if prior else live
+    return prior
 
 
 ROUTED_FEEDBACK_PROMPT_CANDIDATES = 24
@@ -2813,12 +2816,34 @@ ROUTED_FEEDBACK_PROMPT_DESIGN_ROWS = 24
 
 
 def _routed_values_text(values: dict[str, Any]) -> str:
-    labels = dict(zip(ROUTED_EVIDENCE_KEYS, ("rWL", "rOvf", "WNS", "TNS")))
+    labels = dict(zip(ROUTED_EVIDENCE_KEYS, ("rWL", "GRT_overflow", "WNS", "TNS")))
+    labels["drc_count_delta_pct"] = "DRC"
     parts = []
     for key, label in labels.items():
         value = _finite_number(values.get(key))
         parts.append(f"{label}={value:+.4g}" if value is not None else f"{label}=n/a")
     return " ".join(parts)
+
+
+# metrics_stage names the last flow step that wrote its JSON; the step after it is a guess.
+_FLOW_STEPS = {"partial_placeopt": ("resize", "dp"), "partial_detailedplace": ("dp", "cts"),
+               "partial_cts": ("cts", "grt"), "partial_grt": ("grt", "drt")}
+
+
+def _origin_program_id(program_id: Any) -> str:
+    return str(program_id or "").split("__migrant_")[0]
+
+
+def _routed_failure_text(row: dict[str, Any]) -> str:
+    failure = row.get("failure_stage") or "-"
+    if failure == "timeout":
+        steps = _FLOW_STEPS.get(row.get("metrics_stage"))
+        failure = (f"timeout (last finished {steps[0]}, likely in {steps[1]})" if steps
+                   else "timeout (step unknown)")
+    pair = str(row.get("pair_status") or "")
+    if pair == "missing_baseline" or pair.startswith("baseline_"):
+        failure += " (baseline side: no valid reference here, not a candidate failure)"
+    return failure
 
 
 def _routed_feedback_prompt_view(payload: Any) -> Any:
@@ -2837,51 +2862,76 @@ def _routed_feedback_prompt_view(payload: Any) -> Any:
     )
     if not rounds:
         return payload
+    routed_origins = {
+        _origin_program_id(item.get("program_id"))
+        for rd in rounds for item in rd.get("evidence", [])
+        if isinstance(item, dict) and item.get("post_route_success_count")
+    }
     candidates = [
-        f"generation={round_record.get('iteration')} program={item.get('program_id')} "
-        + _routed_values_text(item)
+        f"route_round={round_record.get('iteration')} program={item.get('program_id')} "
+        f"baseline={round_record.get('baseline_objective_id', 'unknown')} "
+        f"{'parent_routed_unpaired' if _origin_program_id(item.get('source_parent_program_id')) in routed_origins else 'parent_untested'} "
+        f"pairs={item.get('post_route_success_count','?')}/{item.get('post_route_result_count','?')} "
+        + (_routed_values_text(item) if round_record.get("pairing_version") == 1
+           else "legacy aggregate: stage pairing unverified")
         for round_record in rounds
         for item in round_record.get("evidence", [])
         if isinstance(item, dict)
     ]
     per_design = []
-    for item in rounds[0].get("evidence", []):
-        by_design: dict[str, list[dict[str, Any]]] = {}
+    last_valid, last_failure = {}, {}
+    for round_record, item in ((rd, item) for rd in rounds for item in rd.get("evidence", [])):
         for row in item.get("per_design_routed_evidence") or []:
-            if isinstance(row, dict):
-                by_design.setdefault(str(row.get("design")), []).append(row)
-        for design, rows in sorted(by_design.items()):
-            per_design.append(
-                f"program={item.get('program_id')} design={design} "
-                + _routed_values_text(
-                    {
-                        "routed_wirelength_delta_pct": _mean_finite(
-                            row.get("routed_wirelength_delta_pct") for row in rows
-                        ),
-                        "routed_overflow_delta_pct": _mean_finite(
-                            row.get("grt_overflow_delta_pct") for row in rows
-                        ),
-                        "post_route_wns_gain_ns": _mean_finite(
-                            row.get("wns_gain_ns") for row in rows
-                        ),
-                        "post_route_tns_gain_ns": _mean_finite(
-                            row.get("tns_gain_ns") for row in rows
-                        ),
-                    }
-                )
+            if not isinstance(row, dict):
+                continue
+            detail = (
+                f"program={item.get('program_id')} design={row.get('design')} seed={row.get('seed')} "
+                f"stage={row.get('metrics_stage') or 'unknown'} pair={row.get('pair_status') or 'unverified'} "
+                f"status={row.get('status')} failure={_routed_failure_text(row)}"
             )
+            for key in ("grt_overflow", "drc_count"):
+                a, b = _finite_number(row.get("baseline_" + key)), _finite_number(row.get(key))
+                if a is not None or b is not None:
+                    detail += f" {key}(ref->child)={a}->{b}"
+                    if a == 0:
+                        detail += "(zero reference; % undefined)"
+            if row.get("pair_status") == "matched":
+                detail += " " + _routed_values_text({
+                    **row, "routed_overflow_delta_pct": row.get("grt_overflow_delta_pct"),
+                    "post_route_wns_gain_ns": row.get("wns_gain_ns"), "post_route_tns_gain_ns": row.get("tns_gain_ns"),
+                })
+            if round_record is rounds[0]:
+                per_design.append(detail)
+            archived = (f"route_round={round_record.get('iteration')} "
+                        f"found_iteration={item.get('found_iteration', 'unknown')} "
+                        f"baseline={round_record.get('baseline_objective_id','unknown')} "
+                        f"matched_coverage={item.get('post_route_success_count','?')}/{item.get('post_route_result_count','?')} "
+                        + detail)
+            key = (row.get("design"), str(row.get("seed")))
+            if row.get("pair_status") == "matched" and row.get("status") == "success":
+                last_valid.setdefault(key, archived)
+            elif row.get("status") not in (None, "success") or row.get("pair_status") not in (None, "matched"):
+                last_failure.setdefault(key, archived)
     return {
         "stage": "scheduled_routed_evaluation",
         "note": (
-            "Post-route evidence of every candidate routed so far, newest first. "
-            "rWL and rOvf are routed wirelength and routing overflow changes in "
-            "percent (negative is better); WNS and TNS are post-route gains in "
-            "ns (positive is better). All values are relative to DREAMPlace."
+            "Newest route rounds first. rWL, GRT_overflow and DRC are percent changes "
+            "(lower is better); WNS/TNS are gains in ns (higher is better). "
+            "Reference is the named baseline, not the mutation parent. parent_untested "
+            "means the parent has no routed result; parent_routed_unpaired means it was "
+            "routed in some round but not paired with this child (design, seed or flow "
+            "may differ), so no parent delta is given. Partial or "
+            "unmatched stage rows are diagnostics, not measured improvements. "
+            "A timeout row names the last flow step that finished; the step it hung in "
+            "is inferred. DRC comes from a detailed route with a per-design iteration "
+            "cap (not signoff), so compare DRC only within one design and flow setting."
         ),
         "latest_generation": rounds[0].get("iteration"),
         "routed_round_count": len(rounds),
         "routed_candidates": candidates[:ROUTED_FEEDBACK_PROMPT_CANDIDATES],
         "latest_round_per_design": per_design[:ROUTED_FEEDBACK_PROMPT_DESIGN_ROWS],
+        "last_matched_by_design_seed": list(last_valid.values())[:ROUTED_FEEDBACK_PROMPT_DESIGN_ROWS],
+        "last_failed_by_design_seed": list(last_failure.values())[:ROUTED_FEEDBACK_PROMPT_DESIGN_ROWS],
     }
 
 
@@ -4132,6 +4182,9 @@ def _metrics_from_rows(
         }
     hpwl = _mean_finite(row.get("hpwl_delta_pct") for row in rows)
     overflow = _mean_finite(row.get("overflow_delta_pct") for row in rows)
+    invalid_pairs = sum(row.get("primary_pair_valid") is False for row in rows)
+    if invalid_pairs:
+        hpwl = overflow = None
     native_default_hpwl = _mean_finite(row.get("native_default_hpwl_delta_pct") for row in rows)
     native_default_overflow = _mean_finite(
         row.get("native_default_overflow_delta_pct") for row in rows
@@ -4286,6 +4339,7 @@ def _metrics_from_rows(
         "component_feedback": _component_feedback_lesson(component_summary),
         "runtime_seconds": runtime,
         "iteration_budget_satisfied": iteration_budget_satisfied,
+        "invalid_primary_pair_count": invalid_pairs,
         "structural_failure_count": ranking.structural_failure_count,
         "metric_regression_count": ranking.metric_regression_count,
         "severe_regression_count": ranking.severe_regression_count,
@@ -6663,14 +6717,29 @@ def _run_scheduled_tier3_feedback(
     if not config.tier3_panel:
         raise RuntimeError("scheduled routed evaluation requires a Tier-3 panel")
 
+    feedback_file = run_root / "routed_feedback.json"
+    previous = _load_json(str(feedback_file)) if feedback_file.is_file() else {}
+    attempted = {
+        oid for item in (previous or {}).get("rounds", []) if item["iteration"] < iteration
+        for oid in item.get("selected_objective_ids", [])
+    }
+    successful = {
+        e.get("objective_id") for item in (previous or {}).get("rounds", []) if item["iteration"] < iteration
+        for e in item.get("evidence", []) if e.get("post_route_evidence_status") == "success"
+    }
     candidates = []
-    for program in programs:
+    pool = {**database.programs, **{p.id: p for p in programs}}
+    for program in pool.values():
         objective_id = str((program.objective_spec or {}).get("id") or "")
         summary = program.artifacts.get("tier2_summary") or {}
         comparison_csv = summary.get("comparison_csv")
         if (
             program.status == "accepted"
             and objective_id
+            and _is_generated_candidate(program)
+            and not program.metrics.get("structural_failure_count")
+            and program.metrics.get("pareto_admission_passed") is not False
+            and objective_id not in (successful if retry_failed else attempted)
             and comparison_csv
             and Path(str(comparison_csv)).is_file()
         ):
@@ -6679,33 +6748,45 @@ def _run_scheduled_tier3_feedback(
         key=lambda item: (item[0].combined_score, item[0].id),
         reverse=True,
     )
-    candidates = candidates[: max(0, config.tier3_top_k)]
-    if not candidates:
-        return {
-            "status": "skipped",
-            "iteration": iteration,
-            "reason": "no admitted candidate produced a routable DEF",
-        }
-
     baseline_id = config.tier3_baseline_objective_id or "default"
     placement_rows: dict[tuple[str, str, int], dict[str, Any]] = {}
-    selected_objective_ids = {objective_id for _program, objective_id, _csv in candidates}
-    for _program, objective_id, comparison_csv in candidates:
+    selected = []
+    selected_objective_ids = set()
+    expected_cells = {}
+    for program, objective_id, comparison_csv in candidates:
+        if len(selected) >= config.tier3_top_k:
+            break
+        if objective_id in selected_objective_ids or objective_id == baseline_id:
+            continue
+        by_cell = {}
+        requested = set()
         for row in _read_csv(comparison_csv):
             row_objective_id = str(row.get("objective_id") or "")
             if row_objective_id not in {baseline_id, objective_id}:
                 continue
+            if row_objective_id == objective_id:
+                requested.add((str(row["design"]), int(row["seed"])))
             artifact = str(row.get("output_artifact") or "")
-            if row.get("status") != "success" or not artifact.lower().endswith(".def"):
+            if row.get("status") != "success" or not artifact.lower().endswith(".def") or not Path(artifact).is_file():
                 continue
             key = (str(row["design"]), row_objective_id, int(row["seed"]))
-            placement_rows[key] = {
+            by_cell[key] = {
                 "design": key[0],
                 "objective_id": row_objective_id,
                 "seed": key[2],
                 "def_path": artifact,
-                "source": f"evolution_iteration_{iteration:04d}",
+                "source": str(comparison_csv),
             }
+        paired = {(d,s) for d,oid,s in by_cell if oid == objective_id and (d,baseline_id,s) in by_cell}
+        batch = {k:v for k,v in by_cell.items() if (k[0],k[2]) in paired}
+        if not batch or any(k in placement_rows and v["def_path"] != placement_rows[k]["def_path"]
+                            for k,v in batch.items()):
+            continue
+        placement_rows.update(batch)
+        selected.append((program, objective_id, comparison_csv))
+        selected_objective_ids.add(objective_id)
+        expected_cells[objective_id] = requested
+    candidates = selected
 
     routed_root = run_root / "scheduled_routed_evaluation" / f"iteration_{iteration:04d}"
     placements_path = _write_json(
@@ -6718,12 +6799,14 @@ def _run_scheduled_tier3_feedback(
         routed_root / "placements.json",
     )
     if not placement_rows:
-        return {
+        skipped = {
             "status": "skipped",
             "iteration": iteration,
-            "reason": "selected placement rows contain no successful DEF artifacts",
+            "reason": "no new admitted objective with a matched, available baseline and candidate DEF",
             "placements": str(placements_path),
         }
+        _write_json(skipped, routed_root / "skipped.json")
+        return skipped
 
     summary = run_tier3_openroad(
         panel_path=config.tier3_panel,
@@ -6745,46 +6828,55 @@ def _run_scheduled_tier3_feedback(
             row for row in comparison_rows
             if str(row.get("objective_id") or "") == objective_id
         ]
-        if not rows:
-            continue
+        matched = [r for r in rows if r.get("pair_status") == "matched" and r.get("status") == "success"]
+        reported = {(row["design"], int(row["seed"])) for row in rows}
+        rows.extend({"design": d, "seed": s, "objective_id": objective_id,
+                     "status": "not_evaluated", "pair_status": "missing_paired_route",
+                     "failure_stage": "missing_paired_result"}
+                    for d, s in sorted(expected_cells[objective_id] - reported))
+        expected = len(expected_cells[objective_id])
+        complete = len(matched) == expected and expected > 0
+        scored = matched if complete else []
         evidence = {
             "routed_wirelength_delta_pct": _mean_finite(
-                row.get("routed_wirelength_delta_pct") for row in rows
+                row.get("routed_wirelength_delta_pct") for row in scored
             ),
             "routed_overflow_delta_pct": _mean_finite(
-                row.get("grt_overflow_delta_pct") for row in rows
+                row.get("grt_overflow_delta_pct") for row in scored
             ),
+            "drc_count_delta_pct": _mean_finite(row.get("drc_count_delta_pct") for row in scored),
             "post_route_wns_gain_ns": _mean_finite(
-                row.get("wns_gain_ns") for row in rows
+                row.get("wns_gain_ns") for row in scored
             ),
             "post_route_tns_gain_ns": _mean_finite(
-                row.get("tns_gain_ns") for row in rows
+                row.get("tns_gain_ns") for row in scored
             ),
-            "post_route_success_count": sum(
-                1 for row in rows if row.get("status") == "success"
-            ),
-            "post_route_result_count": len(rows),
+            "post_route_success_count": len(matched),
+            "post_route_result_count": expected,
             "post_route_evidence_iteration": iteration,
             "post_route_evidence_status": (
                 "success"
-                if rows and all(row.get("status") == "success" for row in rows)
+                if complete
                 else "partial"
             ),
             "per_design_routed_evidence": rows,
         }
         program.metrics.update(evidence)
-        program.metrics["tier_c_evaluated"] = True
+        program.metrics["tier_c_evaluated"] = complete
         program.artifacts["scheduled_routed_evaluation"] = summary
         evidence_rows.append(
             {
                 "program_id": program.id,
                 "objective_id": objective_id,
+                "found_iteration": program.iteration_found,
+                "source_parent_program_id": program.parent_id,
                 **evidence,
             }
         )
 
     round_record = {
         "iteration": iteration,
+        "pairing_version": 1,
         "selected_objective_ids": sorted(selected_objective_ids),
         "baseline_objective_id": baseline_id,
         "evidence": evidence_rows,
@@ -6809,7 +6901,7 @@ def _run_scheduled_tier3_feedback(
     feedback_path = _write_json(feedback, feedback_file)
     summary.update(
         {
-            "status": "success" if evidence_rows else "partial",
+            "status": "success" if evidence_rows and all(e["post_route_evidence_status"] == "success" for e in evidence_rows) else "partial",
             "iteration": iteration,
             "feedback": str(feedback_path),
             "selected_objective_ids": sorted(selected_objective_ids),
@@ -9198,6 +9290,16 @@ def _design_delta_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _check_scoring_protocol(run_root: Path, policy: dict[str, Any]) -> None:
+    path = run_root / "scoring_iteration_policy.json"
+    if path.exists():
+        previous = _load_json(str(path))
+        if previous.get("panels") != policy["panels"]:
+            raise ValueError("Scoring panel or stop policy changed or was unrecorded; use a new run directory")
+    elif (run_root / "program_db").exists() and any(p["require_stage_exits"] for p in policy["panels"]):
+        raise ValueError("Cannot verify the checkpoint's stop policy; use a new run directory")
+
+
 def _rows_with_primary_baseline(
     rows: list[dict[str, Any]],
     *,
@@ -9221,14 +9323,12 @@ def _rows_with_primary_baseline(
                     baseline_name,
                 )
             )
-            if baseline_row is None:
-                continue
+            if row.get("status") != "success" or not baseline_row or baseline_row.get("status") != "success":
+                baseline_row = {}
             hpwl_delta = _delta_pct(row.get("hpwl"), baseline_row.get("hpwl"))
             overflow_delta = _delta_pct(row.get("overflow"), baseline_row.get("overflow"))
-            if hpwl_delta is not None:
-                enriched[f"{prefix}_hpwl_delta_pct"] = hpwl_delta
-            if overflow_delta is not None:
-                enriched[f"{prefix}_overflow_delta_pct"] = overflow_delta
+            enriched[f"{prefix}_hpwl_delta_pct"] = hpwl_delta
+            enriched[f"{prefix}_overflow_delta_pct"] = overflow_delta
         if not primary_baseline:
             adjusted.append(enriched)
             continue
@@ -9239,14 +9339,17 @@ def _rows_with_primary_baseline(
                 primary_baseline,
             )
         )
-        if baseline is not None:
-            enriched["baseline_objective_id"] = primary_baseline
-            hpwl_delta = _delta_pct(row.get("hpwl"), baseline.get("hpwl"))
-            overflow_delta = _delta_pct(row.get("overflow"), baseline.get("overflow"))
-            if hpwl_delta is not None:
-                enriched["hpwl_delta_pct"] = hpwl_delta
-            if overflow_delta is not None:
-                enriched["overflow_delta_pct"] = overflow_delta
+        enriched["pair_status"] = (
+            "candidate_failed" if row.get("status") != "success" else
+            "missing_baseline" if not baseline else
+            "baseline_failed" if baseline.get("status") != "success" else "matched"
+        )
+        if enriched["pair_status"] != "matched":
+            baseline = {}
+        enriched["baseline_objective_id"] = primary_baseline
+        for metric in ("hpwl", "overflow"):
+            enriched[metric + "_delta_pct"] = _delta_pct(row.get(metric), baseline.get(metric))
+        enriched["primary_pair_valid"] = all(enriched[m + "_delta_pct"] is not None for m in ("hpwl", "overflow"))
         adjusted.append(enriched)
     return adjusted
 

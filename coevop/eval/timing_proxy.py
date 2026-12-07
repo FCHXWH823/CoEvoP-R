@@ -1043,7 +1043,9 @@ def placements_from_tier2_comparison(
             if (
                 not budget_satisfied
                 or requested_iterations < int(minimum_source_iterations)
-                or completed_iterations < requested_iterations
+                or completed_iterations <= 0
+                or (completed_iterations < requested_iterations
+                    and row.get("gp_completion_reason") not in {"normal_early_stop", "completed_with_recovery"})
             ):
                 continue
             if selected_ids and str(row.get("objective_id")) not in selected_ids:

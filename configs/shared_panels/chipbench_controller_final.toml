@@ -5,7 +5,8 @@ gpu = 1
 timeout_seconds = 7200
 log_interval = 10
 timing_mode = "none"
-stop_overflow = 0.0
+stop_overflow = 0.1
+require_stage_exits = true
 
 [[designs]]
 name = "bp_fe"

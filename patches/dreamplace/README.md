@@ -63,4 +63,18 @@ The platform prepares run-local Verilog and SDC files and records every normaliz
 
 ## Compatibility patches
 
+For official scoring panels with `require_stage_exits = true`, apply the required logging-only
+`gp_stage_termination.patch` after the controller patches in a private
+DREAMPlace tree (`patch -p1 < /path/to/gp_stage_termination.patch`, from
+the parent of `dreamplace/NonLinearPlace.py`). No C++ rebuild is needed.
+The evaluator checks the exit of **every outer GP stage**. A normal early
+exit is valid even below the configured cap; rollback/divergence is
+reported separately and is not counted as convergence. A cap exit is
+budget completion, not proof of convergence. For uninstrumented legacy
+logs the previous count-based check remains; short logs are not guessed
+to be successful. Official panels instead reject uninstrumented runs regardless
+of iteration count. Use a fresh experiment directory after changing stopping
+policy; do not resume old zero-threshold evaluations into a new archive.
+Process failures and missing required DEFs still fail.
+
 `numpy2_compat.patch` supports NumPy 2.x installations. `modern_toolchain_compat.patch` lets the source build with CUDA 12 and current PyTorch headers, and it keeps the OpenTimer unit-test programs out of the default build. Support for newer GPU architectures and for movable macro blocks is already part of the base commit.

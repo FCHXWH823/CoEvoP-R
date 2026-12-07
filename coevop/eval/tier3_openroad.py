@@ -427,6 +427,17 @@ def build_comparison_rows(
         baseline = by_key.get((result.design, result.seed, baseline_id))
         row = _result_csv_row(result)
         row["baseline_objective_id"] = baseline_id
+        row["baseline_metrics_stage"] = _metrics_stage(baseline) if baseline else None
+        row["baseline_grt_overflow"] = baseline.grt_overflow if baseline else None
+        row["baseline_drc_count"] = baseline.drc_count if baseline else None
+        row["pair_status"] = (
+            "missing_baseline" if baseline is None else
+            "candidate_" + result.status if result.status != "success" else
+            "baseline_" + baseline.status if baseline.status != "success" else
+            "stage_mismatch" if _metrics_stage(result) != _metrics_stage(baseline) else "matched"
+        )
+        if row["pair_status"] != "matched":
+            baseline = None
         row["estimated_wirelength_delta_pct"] = _delta_pct(
             _estimated_wirelength(result),
             _estimated_wirelength(baseline) if baseline else None,
@@ -468,6 +479,10 @@ def write_comparison_csv(rows: list[dict[str, Any]], output: str | Path) -> Path
         TIER3_TABLE_COLUMNS
         + [
             "baseline_objective_id",
+            "baseline_metrics_stage",
+            "baseline_grt_overflow",
+            "baseline_drc_count",
+            "pair_status",
             "estimated_wirelength_delta_pct",
             "routed_wirelength_delta_pct",
             "grt_overflow_delta_pct",
